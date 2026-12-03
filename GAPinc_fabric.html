@@ -477,7 +477,7 @@ textarea.ta:focus{border-color:var(--ac);box-shadow:0 0 0 3px var(--ac-soft);bac
 // CONFIG
 // ============================================================
 const CONFIG = {
-  VERSION: '5.0.44 Preview',
+  VERSION: '5.0.46 Preview',
   // 在 Part 4 部署後，把 Apps Script Web App URL 貼到下面這行的 '' 中間
   APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbzkbgceu52JLAR8-CtZnBtOJkloQkGDOrOeQjWwZm-2iE6_9CyZWpxe_YH4zLcCIgGA/exec',
   // 找不到布料 → 寄 Email 給負責人：自建 Apps Script 網頁應用程式網址（在 Settings→Brand-Tech 編輯裡設定，存 Firebase）
@@ -650,8 +650,7 @@ ACTUAL FABRIC
 function seedIfEmpty(){
   if(Store.get('seeded')) return;
   Object.entries(SEED_FABRICS).forEach(([k,v]) => Store.set('fabric:'+k, v));
-  Object.entries(SEED_STYLES).forEach(([k,v]) => Store.set('style:'+k, v));
-  Store.set('history', SEED_HISTORY);
+  // 示範款式／紀錄不再寫入：新瀏覽器會把它推回 Firebase，刪掉後又復活
   Store.set('pendingRequests', []);
   Store.set('commentTemplate', DEFAULT_COMMENT_TEMPLATE);
   Store.set('substituteTemplate', DEFAULT_SUBSTITUTE_TEMPLATE);
@@ -1772,7 +1771,7 @@ function attachShell(){
       render();
       if(b.dataset.tab === 'history'){ pullHistoryFromFirebase(); pullStylesFromFirebase(); }
       if(b.dataset.tab === 'search') pullStylesFromFirebase();
-      if(b.dataset.tab === 'pending') pullRequestsFromFirebase();
+      if(b.dataset.tab === 'pending'){ pullRequestsFromFirebase(); refreshPendingPriorSources(); }
     };
   });
   document.querySelectorAll('[data-act="logout"]').forEach(b => {
@@ -1998,8 +1997,7 @@ function renderSearchTab(){
         <span style="width:14px"></span>
         <span class="filter-label">季別</span>
         <select class="sel-dd" id="seasonF">
-          <option value="all">全部</option><option value="SP 2027">SP 2027</option>
-          <option value="FA 2026">FA 2026</option><option value="Holiday 2026">Holiday 2026</option>
+          <option value="all">全部</option>${fabricSeasonOptions().map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')}
         </select>
         <span style="width:14px"></span>
         <span class="filter-label">類型</span>
@@ -2150,11 +2148,16 @@ function attachSearchTab(){
   if(q) q.onkeydown = e => { if(e.key==='Enter') doSearch(); };
   const doBtn = document.getElementById('dosearch'); if(doBtn) doBtn.onclick = doSearch;
   const clr = document.getElementById('clearsearch'); if(clr) clr.onclick = () => { State.search.query=''; State.search.result=null; render(); };
-  const sf = document.getElementById('seasonF'); if(sf){ sf.value = State.search.season; sf.onchange = () => { State.search.season = sf.value; render(); }; }
+  const sf = document.getElementById('seasonF'); if(sf){ sf.value = State.search.season || 'all'; if(sf.value !== (State.search.season || 'all')) sf.value = 'all'; sf.onchange = () => { State.search.season = sf.value; render(); }; }
   const tf = document.getElementById('typeF'); if(tf){ tf.value = State.search.type; tf.onchange = () => { State.search.type = tf.value; render(); }; }
   const brf = document.getElementById('brandF'); if(brf){ brf.value = State.search.brandFilter||'all'; brf.onchange = () => { State.search.brandFilter = brf.value; render(); }; }
   const cff = document.getElementById('chemFinF'); if(cff){ cff.value = State.search.chemFin||'all'; cff.onchange = () => { State.search.chemFin = cff.value; render(); }; }
   const mff = document.getElementById('mechFinF'); if(mff){ mff.value = State.search.mechFin||'all'; mff.onchange = () => { State.search.mechFin = mff.value; render(); }; }
+  document.querySelectorAll('[data-clear-filters]').forEach(el => el.onclick = e => {
+    e.preventDefault();
+    Object.assign(State.search, { season:'all', type:'all', brandFilter:'all', brand:'all', chemFin:'all', mechFin:'all' });
+    render();
+  });
   attachResultHandlers();
 }
 
@@ -2649,7 +2652,19 @@ function findStylesUsingRd(rd){
 }
 
 function renderMultiFabricResult(query, matches, totalCount){
+  const filtering = searchFiltersActive();
+  const rawTotal = totalCount || matches.length;
+  if(filtering){
+    const all = fabricMatchesForQuery(query).filter(fabricPassesSearchFilters);
+    totalCount = all.length; matches = all.slice(0, 50);
+  }
   const capped = totalCount && totalCount > matches.length;
+  const filterNote = filtering
+    ? `<div class="banner" style="border-color:var(--or)">已套用品牌／進階篩選：${rawTotal} 塊中符合 <b>${totalCount}</b> 塊。<a href="#" data-clear-filters="1">清除篩選</a></div>`
+    : '';
+  if(filtering && !matches.length){
+    return `<div class="q-display-bar"><span class="lab">搜尋:</span><span class="val">${escapeHtml(query)}</span><button class="clr" data-clear="1">✕ 清除</button></div>${filterNote}<div class="empty-state" style="padding:30px"><div>篩選後沒有符合的布料</div></div>`;
+  }
   // 算哪些 RD 正在被使用
   const usedRds = new Set();
   Store.list('style:').forEach(k => {
@@ -2665,6 +2680,7 @@ function renderMultiFabricResult(query, matches, totalCount){
       <span style="color:var(--t2);font-size:.88em">→ 找到 <b style="color:var(--tx)">${totalCount || matches.length}</b> 塊布${capped?`（顯示前 ${matches.length} 筆）`:''}</span>
       <button class="clr" data-clear="1">✕ 清除</button>
     </div>
+    ${filterNote}
     <div class="banner">
       🔍 搜尋對象：<b>RD 號 / sub-type / composition / type / supplier / 備註</b>。
       <b>使用中的（🟢）會排在純公檔（🔵）前面</b>。多關鍵字 AND（例：<code style="background:rgba(0,40,104,.1);padding:1px 5px;border-radius:3px">twill cotton</code> = 同時含兩者）。
@@ -2766,25 +2782,53 @@ function renderRecommendEmpty(query, parsedFab, diag){
     </div>`;
 }
 
+// 搜尋頁的品牌 chip／進階篩選：一般搜尋結果與規格推薦共用
+function fabricSeasonKey(f){ const raw = String((f && f.season) || '').trim(); return normalizeSeason(raw) || raw; }
+function searchFiltersActive(){
+  const S = State.search;
+  return ['season','type','brandFilter','brand','chemFin','mechFin'].some(k => S[k] && S[k] !== 'all');
+}
+function fabricPassesSearchFilters(f){
+  if(!f) return false;
+  const S = State.search;
+  if(S.season && S.season !== 'all' && fabricSeasonKey(f) !== S.season) return false;
+  if(S.type && S.type !== 'all' && (f.type||'').toLowerCase() !== S.type.toLowerCase()) return false;
+  if(S.brandFilter && S.brandFilter !== 'all' && !(f.originBrand||'').toUpperCase().includes(S.brandFilter.toUpperCase())) return false;
+  if(S.brand && S.brand !== 'all' && f.brand !== S.brand) return false;
+  if(S.chemFin && S.chemFin !== 'all' && !_finishMatchesGroup(f.chemicalFinish, S.chemFin, CHEMICAL_FINISH_GROUPS)) return false;
+  if(S.mechFin && S.mechFin !== 'all' && !_finishMatchesGroup(f.mechanicalFinish, S.mechFin, MECHANICAL_FINISH_GROUPS)) return false;
+  return true;
+}
+// 季別選項從公檔實際資料產生（統一成 FA27 這類格式）
+function fabricSeasonOptions(){
+  const set = new Set();
+  Store.list('fabric:').forEach(k => { const v = fabricSeasonKey(Store.get('fabric:'+k)); if(v) set.add(v); });
+  const order = { SP:1, SU:2, FA:3, HO:4 };
+  const rank = v => { const m = String(v).match(/^([A-Z]+)(\d{2})$/); return m ? (Number(m[2])*10 + (order[m[1]]||5)) : -1; };
+  return [...set].sort((a,b) => rank(b) - rank(a) || String(a).localeCompare(String(b)));
+}
+// 一般搜尋的完整命中清單（不截 50 筆），套篩選時重算用
+function fabricMatchesForQuery(qRaw){
+  const q = String(qRaw||'').toUpperCase().replace(/\s+/g,'');
+  let list;
+  if(/^RD#?\d+$/.test(q) || /^\d{3,}$/.test(q)){
+    const digits = q.replace(/[^0-9]/g,'');
+    list = Store.list('fabric:').map(k => Store.get('fabric:'+k)).filter(f => f && f.rd && f.rd.replace(/[^0-9]/g,'').includes(digits));
+  } else {
+    const tokens = String(qRaw||'').toUpperCase().split(/\s+/).filter(Boolean);
+    list = Store.list('fabric:').map(k => Store.get('fabric:'+k)).filter(f => {
+      if(!f) return false;
+      const hay = [f.sub, f.composition, f.type, f.supplier, f.notes, f.rd, f.description, f.materialDescription].filter(Boolean).join(' ').toUpperCase();
+      return tokens.every(t => hay.includes(t));
+    });
+  }
+  sortByInUseFirst(list);
+  return list;
+}
+
 function renderRecommendResult(query, parsedFab, candidates, weightRelaxed, queryType){
-  // 套用 season / type / brand 篩選
-  const _ss = State.search.season || 'all';
-  const _ts = State.search.type || 'all';
-  const _bs = State.search.brandFilter || 'all';
-  const _brandChip = State.search.brand || 'all';
-  if(_ss !== 'all') candidates = candidates.filter(c => (c.fab.season||'').includes(_ss));
-  if(_ts !== 'all') candidates = candidates.filter(c => (c.fab.type||'').toLowerCase() === _ts.toLowerCase());
-  if(_bs !== 'all') candidates = candidates.filter(c => {
-    const ob = (c.fab.originBrand||'').toUpperCase();
-    return ob.includes(_bs.toUpperCase());
-  });
-  // 品牌 chip 篩選 (gap / athleta / on / banana)
-  if(_brandChip !== 'all') candidates = candidates.filter(c => c.fab.brand === _brandChip);
-  // Chemical / Mechanical Finish Group 篩選
-  const _cf = State.search.chemFin || 'all';
-  const _mf = State.search.mechFin || 'all';
-  if(_cf !== 'all') candidates = candidates.filter(c => _finishMatchesGroup(c.fab.chemicalFinish, _cf, CHEMICAL_FINISH_GROUPS));
-  if(_mf !== 'all') candidates = candidates.filter(c => _finishMatchesGroup(c.fab.mechanicalFinish, _mf, MECHANICAL_FINISH_GROUPS));
+  // 套用 season / type / brand / finish 篩選
+  candidates = candidates.filter(c => fabricPassesSearchFilters(c.fab));
   // 顯示解析結果 + 推薦清單
   const parsedSummary = [
     parsedFab.type && `type: ${parsedFab.type}`,
@@ -3934,11 +3978,8 @@ function seasonFabricOverviewHtml(){
   </div>`;
 }
 
-function renderHistoryTab(){
-  const all = Store.get('history') || [];
-  // 每個品牌有幾款（用 dedupe 後的款數，跟畫面列數一致）→ 顯示在下拉，方便找到其他品牌
-  const dedupedAll = dedupeHistoryLatestPerStyle(all);
-  const brandCounts = {}; dedupedAll.forEach(h => { const b=_histBrand(h)||'(空)'; brandCounts[b]=(brandCounts[b]||0)+1; });
+// 畫面與匯出共用同一套篩選，筆數才會一致
+function filteredHistoryRows(all){
   let filtered = all;
   if(State.history.brand !== 'all') filtered = filtered.filter(h => _histBrand(h) === State.history.brand);
   if(State.history.action !== 'all') filtered = filtered.filter(h => h.action === State.history.action);
@@ -3947,7 +3988,14 @@ function renderHistoryTab(){
     const q = State.history.searchQ.toLowerCase();
     filtered = filtered.filter(h => histMatchesQuery(h, q));
   }
-  filtered = dedupeHistoryLatestPerStyle(filtered);
+  return dedupeHistoryLatestPerStyle(filtered);
+}
+function renderHistoryTab(){
+  const all = Store.get('history') || [];
+  // 每個品牌有幾款（用 dedupe 後的款數，跟畫面列數一致）→ 顯示在下拉，方便找到其他品牌
+  const dedupedAll = dedupeHistoryLatestPerStyle(all);
+  const brandCounts = {}; dedupedAll.forEach(h => { const b=_histBrand(h)||'(空)'; brandCounts[b]=(brandCounts[b]||0)+1; });
+  const filtered = filteredHistoryRows(all);
   const _seasonOpts = allStyleSeasons();
   if(State.history.season && !['all','__blank'].includes(State.history.season) && !_seasonOpts.includes(State.history.season)) _seasonOpts.unshift(State.history.season);
   return `
@@ -4066,16 +4114,7 @@ function describeHistoryPlain(h){
 
 // 依「查詢紀錄」分頁目前的篩選條件（品牌／操作／關鍵字）匯出 Excel
 function exportHistoryToExcel(){
-  const all = Store.get('history') || [];
-  let filtered = all;
-  if(State.history.brand !== 'all') filtered = filtered.filter(h => h.brand === State.history.brand);
-  if(State.history.action !== 'all') filtered = filtered.filter(h => h.action === State.history.action);
-  if((State.history.season||'all') !== 'all') filtered = filtered.filter(h => h.style && histSeasonMatch(h.style));
-  if(State.history.searchQ){
-    const q = State.history.searchQ.toLowerCase();
-    filtered = filtered.filter(h => histMatchesQuery(h, q));
-  }
-  filtered = dedupeHistoryLatestPerStyle(filtered);
+  const filtered = filteredHistoryRows(Store.get('history') || []);
   if(!filtered.length){ toast('目前篩選下沒有紀錄可以匯出','or'); return; }
   const rows = filtered.map(h => {
     const _bk = _histBrand(h);
@@ -4197,6 +4236,7 @@ function renderPendingTab(){
   const mine = all.filter(r => r.brand === myBrand);
   const unresolved = mine.filter(r => !r.resolved);
   const resolved = mine.filter(r => r.resolved);
+  _pendingPriorIdx = buildPendingPriorIndex();
   const syncWarn = ReqSync.status === 'err'
     ? `<div class="banner" style="border-color:var(--rd);color:var(--rd)">⚠ 目前連不到 Firebase，以下只顯示這台電腦的請求，可能不完整。<button class="btn sm" data-reload-requests style="margin-left:8px">🔄 重新讀取</button></div>`
     : '';
@@ -4223,6 +4263,7 @@ function renderPendingCard(r, isDone){
       ${r.fabricRd ? `<div class="meta">布號：<b>${escapeHtml(r.fabricRd)}</b></div>` : ''}
       ${r.fabricInfo ? `<div class="meta">布訊：<b>${escapeHtml(r.fabricInfo)}</b></div>` : ''}
       ${r.category ? `<div class="meta">Category：<b>${escapeHtml(r.category)}</b></div>` : ''}
+      ${!isDone?pendingPriorHint(r):''}
       ${!isDone&&r.subRd?`<div class="meta" style="color:var(--gn)">已採用代用布：<b>${escapeHtml(displayRd(r.subRd))}</b> · ${escapeHtml(r.adoptedStyleKey||'')} · ${escapeHtml({main:'主布',main2:'主布2',accessory:'配布／裡布'}[r.adoptedRole]||'')} · 尚待確認完成</div>`:''}
       ${r.message ? `<div class="msg">"${escapeHtml(r.message)}"</div>` : ''}
       ${isDone && r.result ? `<div class="meta">處理結果：<b>${escapeHtml((RESOLVE_RESULTS.find(x=>x.key===r.result)||{}).label||r.result)}</b>${r.subRd?' → '+escapeHtml(r.subRd):''}${r.resolveNote?' · '+escapeHtml(r.resolveNote):''}</div>` : ''}
@@ -4992,7 +5033,35 @@ function showImportConfirm({ fileName, fabricType, parsed, colsDetected, sampleF
 // ============================================================
 // HANDLERS (search result area)
 // ============================================================
+// 打開款號頁時向雲端確認這款還在：其他電腦已刪除或改名的話，本機也移除，避免編輯舊資料又寫回去
+const _styleVerifyAt = {};
+async function verifyStyleStillExists(key){
+  if(!key || styleSyncQueue()[key]) return;
+  if(_styleVerifyAt[key] && Date.now() - _styleVerifyAt[key] < 30000) return;
+  _styleVerifyAt[key] = Date.now();
+  try{
+    const res = await fetch(STYLES_FIREBASE_BASE + '/' + encodeURIComponent(key) + '.json');
+    if(!res.ok) return;
+    const remote = await res.json();
+    if(styleSyncQueue()[key]) return;
+    const cur = State.search.result;
+    if(remote === null){
+      const local = Store.get('style:'+key);
+      if(!local) return;
+      _backupPrunedStyle(key, local);
+      _suppressStylePush = true;
+      try{ Store.delete('style:'+key); }finally{ _suppressStylePush = false; }
+      if(cur && cur.kind === 'style' && cur.key === key){ State.search.result = null; render(); }
+      toast('款號 '+key+' 已在其他電腦被刪除或改名，已同步移除','or');
+    } else if(JSON.stringify(remote) !== JSON.stringify(Store.get('style:'+key))){
+      _suppressStylePush = true;
+      try{ Store.set('style:'+key, remote); }finally{ _suppressStylePush = false; }
+      if(cur && cur.kind === 'style' && cur.key === key){ State.search.result = { ...cur, style: remote }; render(); }
+    }
+  }catch(e){ /* 離線就先用本機資料 */ }
+}
 function attachResultHandlers(){
+  { const r = State.search.result; if(r && r.kind === 'style' && r.key) verifyStyleStillExists(r.key); }
   attachMemberPdfReport();
   const reportBrand=document.getElementById('report-brand');
   const reportName=document.getElementById('report-name');
@@ -5112,6 +5181,8 @@ function attachResultHandlers(){
     const styleKey = style.styleKey || key;
     if(!confirm(`確定要刪除 ${styleKey} 的採用紀錄嗎？\n\n會刪掉：\n• 主布 / 配布記錄\n• 歷史紀錄\n• Comment 資料\n\n公檔的 RD 規格不會動。\n刪除後可以從 Excel 重新匯入再採用。`)) return;
     Store.delete('style:' + key);
+    Store.set('history', (Store.get('history') || []).filter(h => h.style !== key));
+    deleteHistoryForStyleFromFirebase(key).catch(() => {});
     // 把 State.excel.rows 裡同款的 committed flag 也清掉、不用重傳就能再走流程
     if(State.excel && State.excel.rows){
       State.excel.rows.forEach(p => {
@@ -5365,6 +5436,7 @@ function resolvedEmail(r){
     toName: r.fromUser || '',
     resolvedBy: r.resolvedBy || '',
     result: r.result || '',
+    resultLabel: ((RESOLVE_RESULTS.find(x => x.key === r.result) || {}).label) || '',
     subRd: r.subRd || '',
     resolveNote: r.resolveNote || '',
     brand: r.brand || '',
@@ -5376,7 +5448,7 @@ function resolvedEmail(r){
     note: r.message || '',
     requestTs: r.ts ? new Date(r.ts).toLocaleString('zh-TW',{hour12:false}) : ''
   }).then(res => {
-    if(res.ok) toast('✅ 已回信通知 '+(r.fromUser||'提出人'),'gn');
+    if(res.ok) toast('✅ 已回信通知 '+(r.fromUser||'提出人')+'（'+(((RESOLVE_RESULTS.find(x => x.key === r.result) || {}).label) || '已完成')+'）','gn');
     else toast('⚠ 已標為處理完，但回信失敗：'+(res.error||'未知'),'or');
   });
 }
@@ -5399,7 +5471,9 @@ function openResolveDialog(id){
       <div class="body-x">
         <div style="font-size:.85em;color:var(--t2);margin-bottom:12px">${escapeHtml(displayRd(r.fabricRd||r.rd))} · 來自 <b>${escapeHtml(r.fromUser||'某成員')}</b>。處理後會自動回信給提出人。</div>
         ${r.subRd?`<div style="font-size:.88em;line-height:1.7;margin-bottom:12px">款號／BOM：<b>${escapeHtml(r.adoptedStyleKey||r.styleNumber||r.rd)}</b><br>採用代用布：<b>${escapeHtml(displayRd(r.subRd))}</b> · ${escapeHtml({main:'主布',main2:'主布2',accessory:'配布／裡布'}[r.adoptedRole]||'')}</div>`:''}
-        <label for="rs-note" style="display:block;font-size:.85em;font-weight:600;margin-bottom:6px">備註（選填）</label>
+        ${r.subRd ? '' : `<label for="rs-result" style="display:block;font-size:.85em;font-weight:600;margin-bottom:6px">處理結果</label>
+        <select id="rs-result" class="sel-dd" style="width:100%;margin-bottom:12px">${RESOLVE_RESULTS.filter(x=>x.key!=='substitute').map(x=>`<option value="${x.key}">${escapeHtml(x.label)}</option>`).join('')}</select>`}
+        <label for="rs-note" style="display:block;font-size:.85em;font-weight:600;margin-bottom:6px">備註<span id="rs-note-req">（選填）</span></label>
         <textarea id="rs-note" placeholder="例：已放進 Fabric Library，可直接套用" style="width:100%;min-height:70px;padding:8px 11px;border:1px solid var(--bd);border-radius:6px;font-family:inherit;font-size:.9em;box-sizing:border-box"></textarea>
       </div>
       <div class="modal-acts" style="margin-top:14px">
@@ -5408,9 +5482,20 @@ function openResolveDialog(id){
       </div>
     </div></div>`;
   const $ = id => document.getElementById(id);
+  const item0Result = () => r.subRd ? 'substitute' : (($('rs-result') && $('rs-result').value) || 'added');
   setTimeout(() => { const n = $('rs-note'); if(n) n.focus(); }, 0);
   $('rs-cancel').onclick = () => root.innerHTML = '';
+  const syncNoteReq = () => {
+    const v = $('rs-result') ? $('rs-result').value : 'substitute';
+    $('rs-note-req').textContent = (v === 'unavailable' || v === 'exists') ? '（必填，會寫在回信裡）' : '（選填）';
+  };
+  if($('rs-result')){ $('rs-result').onchange = syncNoteReq; syncNoteReq(); }
   $('rs-ok').onclick = () => {
+    const chosen = item0Result();
+    const note0 = $('rs-note').value.trim();
+    if((chosen === 'unavailable' || chosen === 'exists') && !note0){
+      toast(chosen === 'unavailable' ? '請在備註說明無法提供的原因' : '請在備註說明正確的查詢方式或 RD','or'); $('rs-note').focus(); return;
+    }
     const cur = Store.get('pendingRequests') || [];
     const item = cur.find(x => x.id === id);
     if(!item) { root.innerHTML = ''; return; }
@@ -5420,7 +5505,7 @@ function openResolveDialog(id){
     item.resolved = true;
     item.resolvedBy = State.user.name;
     item.resolvedAt = new Date().toISOString();
-    item.result = item.subRd ? 'substitute' : 'added';
+    item.result = item.subRd ? 'substitute' : chosen;
     item.resolveNote = $('rs-note').value.trim();
     if(!Store.set('pendingRequests', cur))return;
     root.innerHTML = '';
@@ -5998,10 +6083,11 @@ function openAdoptAsSubstitute(candRd, opts){
     rememberSeason(season);
     const origRdRaw = origInp.value.trim();
     const origRd = origRdRaw ? normalizeRD(origRdRaw) : '';
-    // 新款要掛在「你正在瀏覽的品牌」（品牌 chip），而不是你自己的身分品牌
+    // 新款掛在負責人自己的品牌；只有明確點選品牌 chip 時才掛到該品牌。
+    // 代用布常跨品牌，不能用布料本身的品牌，否則款號會跑到別的品牌、Comment 的 3D Tech 也會錯。
     const newStyleBrand = (State.search.brand && State.search.brand !== 'all')
       ? State.search.brand
-      : ((cand && cand.brand) || currentBrandKey());
+      : currentBrandKey();
     // 把客人 spec 存進 originalSpec、之後 comment 可用；優先用「之前記錄帶過來的」spec
     const originalSpec = (inheritSpec)
       ? { sub:inheritSpec.sub||'', composition:inheritSpec.composition||'', weight:inheritSpec.weight||'', width:inheritSpec.width||'' }
@@ -6494,13 +6580,40 @@ const _fbCache = {};  // key: 'RD#XXXXXX', value: fabric object
 const STYLES_FIREBASE_BASE = 'https://dpc-fabric-libaray-default-rtdb.firebaseio.com/styles';
 let _suppressStylePush = false; // 從 Firebase 拉資料寫回本機時，不要再推一次回去
 
+// 尚未被 Firebase 確認的款式寫入／刪除。存在本機，離線或失敗時下次同步重試，
+// 同步時也不會被雲端舊資料蓋掉或刪掉。
+const STYLE_SYNCQ_KEY = CONFIG.STORAGE_PREFIX + 'syncq_styles';
+function styleSyncQueue(){ try{ return JSON.parse(localStorage.getItem(STYLE_SYNCQ_KEY) || '{}') || {}; }catch(e){ return {}; } }
+function _saveStyleSyncQueue(q){ try{ localStorage.setItem(STYLE_SYNCQ_KEY, JSON.stringify(q)); }catch(e){} }
 function pushStyleToFirebase(key, val){
   const url = STYLES_FIREBASE_BASE + '/' + encodeURIComponent(key) + '.json';
-  if(val === null || val === undefined){
-    fetch(url, { method:'DELETE' }).catch(()=>{});
-  } else {
-    fetch(url, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(val) }).catch(()=>{});
-  }
+  const del = (val === null || val === undefined);
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  const q = styleSyncQueue(); q[key] = { op: del ? 'del' : 'put', id }; _saveStyleSyncQueue(q);
+  const req = del ? fetch(url, { method:'DELETE' })
+                  : fetch(url, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(val) });
+  req.then(r => {
+    if(!r.ok) return;
+    const cur = styleSyncQueue();
+    if(cur[key] && cur[key].id === id){ delete cur[key]; _saveStyleSyncQueue(cur); }  // 期間若有更新的寫入，留給那一筆清
+  }).catch(()=>{});
+}
+// 被雲端刪除而從本機移除的款式，留一份本機備份（最多 300 筆），Console 可用 restorePrunedStyle(key) 救回
+const STYLE_PRUNED_KEY = CONFIG.STORAGE_PREFIX + 'pruned_styles';
+function _backupPrunedStyle(key, val){
+  try{
+    const b = JSON.parse(localStorage.getItem(STYLE_PRUNED_KEY) || '{}') || {};
+    b[key] = { at: new Date().toISOString(), val };
+    const keys = Object.keys(b).sort((x,y) => (b[x].at < b[y].at ? 1 : -1));
+    keys.slice(300).forEach(k => delete b[k]);
+    localStorage.setItem(STYLE_PRUNED_KEY, JSON.stringify(b));
+  }catch(e){}
+}
+function restorePrunedStyle(key){
+  const b = JSON.parse(localStorage.getItem(STYLE_PRUNED_KEY) || '{}') || {};
+  if(!b[key]) return '找不到 '+key+' 的備份';
+  Store.set('style:'+key, b[key].val);
+  return '已還原 '+key+'（已重新寫回 Firebase）';
 }
 
 let _stylePulling = false;
@@ -6509,12 +6622,31 @@ async function pullStylesFromFirebase(){
   _stylePulling = true;
   try{
     const res = await fetch(STYLES_FIREBASE_BASE + '.json');
+    if(!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if(data && typeof data === 'object'){
-      _suppressStylePush = true;
-      try{ Object.entries(data).forEach(([key, val]) => { if(val) Store.set('style:'+key, val); }); }
-      finally{ _suppressStylePush = false; }
-    }
+    const remote = (data && typeof data === 'object') ? data : {};
+    const queue = styleSyncQueue();
+    let pruned = 0;
+    _suppressStylePush = true;
+    try{
+      // 本機還沒同步成功的款式以本機為準，其餘以雲端為準
+      Object.entries(remote).forEach(([key, val]) => { if(val && !queue[key]) Store.set('style:'+key, val); });
+      // 雲端已刪除（或已改名）的款式，本機也移除；雲端整包空的時候不動，避免誤刪
+      if(Object.keys(remote).length){
+        for(const key of Store.list('style:')){
+          if(remote[key] || queue[key]) continue;
+          const val = Store.get('style:'+key);
+          if(val) _backupPrunedStyle(key, val);
+          Store.delete('style:'+key);
+          pruned++;
+        }
+      }
+    }finally{ _suppressStylePush = false; }
+    // 重試之前失敗的寫入／刪除
+    Object.entries(queue).forEach(([key, item]) => {
+      pushStyleToFirebase(key, item.op === 'del' ? null : (Store.get('style:'+key) || null));
+    });
+    if(pruned) console.info('pullStylesFromFirebase: 移除雲端已刪除的款式 '+pruned+' 筆（本機備份在 pruned_styles）');
   }catch(e){ /* 離線或連不到 Firebase，先用本機資料，不擋畫面 */ }
   try{ repairMisplacedStyleKeys(); }catch(e){ console.warn('repairMisplacedStyleKeys', e); }
   _stylePulling = false;
@@ -6696,7 +6828,7 @@ function pullRequestsFromFirebase(showToast){
     if(_isStyleKey(k)) _styleNormIdx = null;
     _mem.delete(k);
     _delete(k);
-    if(k && k.startsWith('style:')){
+    if(k && k.startsWith('style:') && !_suppressStylePush){
       pushStyleToFirebase(k.slice('style:'.length), null); // null → 從 Firebase 也刪掉
     }
   };
@@ -6834,6 +6966,15 @@ startFirebaseRealtime();
 pullStylesFromFirebase();
 pullRequestsFromFirebase();
 setInterval(() => { if(document.visibilityState === 'visible' && State.user) pullRequestsFromFirebase(); }, 60000);
+// 款式：分頁切回來時、以及每 5 分鐘同步一次，讓其他電腦的刪除／改名盡快反映
+let _lastStylePullAt = Date.now();
+function pullStylesIfStale(maxAge){
+  if(!State.user || Date.now() - _lastStylePullAt < maxAge) return;
+  _lastStylePullAt = Date.now();
+  pullStylesFromFirebase();
+}
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') pullStylesIfStale(60000); });
+setInterval(() => { if(document.visibilityState === 'visible') pullStylesIfStale(5*60000); }, 60000);
 
 // ============================================================
 // 代用對照（subref）—— 不用綁款號，直接登記「原 RD → 代用 RD」，存 Firebase 共用
@@ -8159,6 +8300,7 @@ function openPendingSubstitute(id){
   State.pendingSubstitute={requestId:id,style,bom,season:r.pdfSource?.season||'',usage,role,originalRd:normalizeRD(r.fabricRd||(/^RD/i.test(r.rd||'')?r.rd:'')),spec,results:[],searched:false,message:''};
   if(spec.type&&spec.sub.trim()&&spec.composition&&numFromStr(spec.weight))searchPendingSubstitutes(false);
   renderTabContent();
+  refreshPendingPriorSources(id);
 }
 function pendingSubstituteTarget(c){
   const style=c.style.trim().toUpperCase(),bom=c.bom.trim();
@@ -8170,6 +8312,7 @@ function renderPendingSubstitutePanel(r){
   return `<section class="pending-sub-panel" aria-label="為這筆需求找代用布">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><h3 style="font-size:1.05em">找代用布 · ${escapeHtml(c.style||'款號待填')}</h3><button class="btn s sm" data-prs-close>收合</button></div>
     <div style="color:var(--t2);font-size:.85em;margin:8px 0 14px">已帶入本筆需求。請核對查詢條件，再選擇要寫入的款號與用布位置；採用後仍需確認完成，才會回覆提出人。</div>
+    <div id="prs-prior">${renderPendingPriorBlock(r,c)}</div>
     <div class="pending-sub-fields">
       ${input('style','款號 *',c.style)}${input('bom','BOM（選填）',c.bom)}
       ${input('season','季節 *',c.season,'placeholder="例：FA27"')}
@@ -8207,7 +8350,8 @@ function searchPendingSubstitutes(redraw=true){
 }
 function attachPendingSubstituteHandlers(){
   document.querySelectorAll('[data-pr-find-sub]').forEach(el=>el.onclick=()=>openPendingSubstitute(el.dataset.prFindSub));
-  document.querySelectorAll('[data-prs-field]').forEach(el=>el.oninput=()=>{const c=State.pendingSubstitute;if(c)c[el.dataset.prsField]=el.value;});
+  document.querySelectorAll('[data-prs-field]').forEach(el=>el.oninput=()=>{const c=State.pendingSubstitute;if(c)c[el.dataset.prsField]=el.value;if(el.dataset.prsField==='originalRd')refreshPendingPriorBlock();});
+  attachPendingPriorHandlers();
   document.querySelectorAll('[data-prs-spec]').forEach(el=>el.oninput=()=>{
     const c=State.pendingSubstitute;if(!c)return;
     const k=el.dataset.prsSpec;c.spec[k]=k==='weight'?(el.value?el.value+' g/m²':''):el.value;
@@ -8223,8 +8367,11 @@ function attachPendingSubstituteHandlers(){
 function pendingSubstituteSelection(rd){
   const c=State.pendingSubstitute,r=c&&editablePendingRequest(c.requestId);
   if(!r)return null;
-  if(!c.spec.sub.trim()){toast('請填寫布種並重新搜尋後，再採用代用布。','or');document.getElementById('prs-sub')?.focus();return null;}
-  if(!c.results.some(x=>x.fab.rd===rd)){toast('查詢條件已變更，請重新搜尋後選擇。','or');return null;}
+  _pendingPriorIdx=null;
+  // A substitute already used for this original RD can be reused directly; search results still need current conditions.
+  const prior=pendingPriorSubstitutes(c.originalRd,r.brand,r.id).find(o=>o.rd===rd&&o.available)||null;
+  if(!prior&&!c.spec.sub.trim()){toast('請填寫布種並重新搜尋後，再採用代用布。','or');document.getElementById('prs-sub')?.focus();return null;}
+  if(!prior&&!c.results.some(x=>x.fab.rd===rd)){toast('查詢條件已變更，請重新搜尋後選擇。','or');return null;}
   const candidate=Store.get('fabric:'+rd);
   if(!candidate){toast('這塊布已不在公檔，請重新搜尋。','or');return null;}
   const key=pendingSubstituteTarget(c);
@@ -8234,14 +8381,14 @@ function pendingSubstituteSelection(rd){
   if(c.role==='main2'&&!existing?.mainFabric){toast('請先指定這款的主布，再採用到主布2。','or');return null;}
   const season=readSeasonInput(c.season||existing?.season||'');
   if(season.error||!season.season){toast(season.error||'請填寫季節。','or');return null;}
-  return {c,r,candidate,key,existing,season:season.season};
+  return {c,r,candidate,key,existing,season:season.season,prior};
 }
 function confirmPendingSubstitute(rd){
   const selection=pendingSubstituteSelection(rd);if(!selection)return;
-  const {c,r,candidate,key,existing,season}=selection,roleLabel={main:'主布',main2:'主布2',accessory:'配布／裡布'}[c.role];
+  const {c,r,candidate,key,existing,season,prior}=selection,roleLabel={main:'主布',main2:'主布2',accessory:'配布／裡布'}[c.role];
   const old=c.role==='main'?existing?.mainFabric:c.role==='main2'?existing?.mainFabric2:null;
   const snapshot=JSON.stringify(existing||null),root=document.getElementById('modal-root');
-  root.innerHTML=`<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" style="max-width:540px"><h3>確認採用這塊代用布</h3><div class="body-x" style="font-size:.9em;line-height:1.9"><div>款號／BOM：<b>${escapeHtml(key)}</b></div><div>季節：<b>${escapeHtml(displaySeason(season))}</b></div><div>寫入位置：<b>${roleLabel}</b>${c.usage?' · '+escapeHtml(c.usage):''}</div><div>原指定：${escapeHtml(displayRd(c.originalRd))}</div><div>選用代用布：<b>${escapeHtml(displayRd(rd))}</b></div><div style="color:var(--t2)">${escapeHtml([candidate.sub,candidate.composition,candidate.weight,candidate.width].filter(Boolean).join(' · '))}</div>${old?.rd&&old.rd!==rd?`<div style="color:var(--or);margin-top:8px">這個位置目前是 ${escapeHtml(displayRd(old.rd))}，確認後會改用上方代用布。</div>`:''}<div style="margin-top:10px">採用後會寫入款式與操作紀錄，需求仍保留待處理；確認完成後才會回覆 ${escapeHtml(r.fromUser||'提出人')}。</div><div id="prs-save-status" role="status" style="color:var(--or)"></div></div><div class="modal-acts"><button class="btn s" id="prs-cancel">取消</button><button class="btn gn" id="prs-confirm">確認採用並記錄</button></div></div></div>`;
+  root.innerHTML=`<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" style="max-width:540px"><h3>確認採用這塊代用布</h3><div class="body-x" style="font-size:.9em;line-height:1.9"><div>款號／BOM：<b>${escapeHtml(key)}</b></div><div>季節：<b>${escapeHtml(displaySeason(season))}</b></div><div>寫入位置：<b>${roleLabel}</b>${c.usage?' · '+escapeHtml(c.usage):''}</div><div>原指定：${escapeHtml(displayRd(c.originalRd))}</div><div>選用代用布：<b>${escapeHtml(displayRd(rd))}</b>${prior?' <span style="color:var(--ac);font-size:.85em">（沿用先前代用紀錄，'+prior.styles.length+' 款用過）</span>':''}</div><div style="color:var(--t2)">${escapeHtml([candidate.sub,candidate.composition,candidate.weight,candidate.width].filter(Boolean).join(' · '))}</div>${old?.rd&&old.rd!==rd?`<div style="color:var(--or);margin-top:8px">這個位置目前是 ${escapeHtml(displayRd(old.rd))}，確認後會改用上方代用布。</div>`:''}<div style="margin-top:10px">採用後會寫入款式與操作紀錄，需求仍保留待處理；確認完成後才會回覆 ${escapeHtml(r.fromUser||'提出人')}。</div><div id="prs-save-status" role="status" style="color:var(--or)"></div></div><div class="modal-acts"><button class="btn s" id="prs-cancel">取消</button><button class="btn gn" id="prs-confirm">確認採用並記錄</button></div></div></div>`;
   document.getElementById('prs-cancel').onclick=()=>root.innerHTML='';
   document.getElementById('prs-confirm').onclick=()=>{
     if(JSON.stringify(Store.get('style:'+key)||null)!==snapshot){confirmPendingSubstitute(rd);toast('款式剛有更新，請重新核對後確認。','or');return;}
@@ -8255,7 +8402,7 @@ function pendingSubstituteStillApplied(r){
 }
 function savePendingSubstitute(rd){
   const selection=pendingSubstituteSelection(rd);if(!selection)return false;
-  const {c,r,key,existing,season}=selection;
+  const {c,r,key,existing,season,prior}=selection;
   const slot={rd,label:c.usage||'',originalRd:normalizeRD(c.originalRd),originalSpec:{sub:c.spec.sub,composition:c.spec.composition,weight:c.spec.weight,width:c.spec.width},_pendingRequestId:r.id};
   const s=JSON.parse(JSON.stringify(existing||{style:c.style.trim().toUpperCase(),bom:c.bom.trim(),brand:r.brand,season,category:r.category||'',description:'',mainFabric:null,mainFabric2:null,accessories:[]}));
   s.season=season;s.setBy=State.user.name;s.setDate=new Date().toLocaleDateString('zh-TW');s._pdfProgressVersion=0;
@@ -8270,10 +8417,110 @@ function savePendingSubstitute(rd){
   if(!item||item.resolved){if(status)status.textContent='款式已儲存，但需求狀態已改變，請回待處理清單核對。';return false;}
   Object.assign(item,{subRd:rd,adoptedStyleKey:key,adoptedRole:c.role,adoptedUsage:c.usage,adoptedOriginalRd:slot.originalRd,adoptedAt:new Date().toISOString(),adoptedBy:State.user.name,result:'substitute',styleNumber:c.style.trim().toUpperCase()});
   if(!Store.set('pendingRequests',list)){if(status)status.textContent='款式已儲存，但需求更新失敗；請重試完成記錄，尚未回覆提出人。';return false;}
-  addHistory({action:'commit_substitute',style:key,rd,original:slot.originalRd,label:slot.label,role:c.role==='accessory'?'accessory':'main',slot:c.role,source:'pending:'+r.id,requestId:r.id});
+  addHistory({action:'commit_substitute',style:key,rd,original:slot.originalRd,label:slot.label,role:c.role==='accessory'?'accessory':'main',slot:c.role,source:'pending:'+r.id,requestId:r.id,...(prior?{reusedPrior:true}:{})});
   State.pendingSubstitute=null;document.getElementById('modal-root').innerHTML='';
   renderTabContent();toast('已採用 '+displayRd(rd)+' 並記錄；請確認完成後再回覆提出人。','gn');
   return true;
+}
+
+
+// ============================================================
+// 待處理請求 · 先前代用紀錄
+// 同一個「原指定 RD」之前用過哪些代用布：合併款式現況、操作紀錄、手動登記三個來源
+// ============================================================
+let _pendingPriorIdx=null;
+function buildPendingPriorIndex(){
+  const index=new Map();
+  const add=(orig,rd,ref)=>{
+    const from=_rdKey(orig),to=_rdKey(rd);if(!from||!to||from===to)return;
+    if(!index.has(from))index.set(from,new Map());
+    const targets=index.get(from);
+    const norm=normalizeRD(rd)||('RD#'+to);
+    if(!targets.has(to))targets.set(to,{rd:norm,records:[]});
+    const o=targets.get(to);
+    if(!Store.get('fabric:'+o.rd)&&Store.get('fabric:'+norm))o.rd=norm;
+    const key=ref.styleKey?String(ref.styleKey).toUpperCase()+'|'+(ref.role||''):'';
+    // Same style + slot from several sources counts once; the live style record wins.
+    if(key&&o.records.some(x=>x.key===key))return;
+    o.records.push({...ref,key});
+  };
+  for(const storedKey of Store.list('style:')){
+    const k=storedKey.startsWith('style:')?storedKey.slice(6):storedKey,s=Store.get('style:'+k);if(!s)continue;
+    const ref={styleKey:k,brand:s.brand||'',by:s.setBy||'',date:s.setDate||'',source:'style'};
+    [[s.mainFabric,'main'],[s.mainFabric2,'main2'],...(s.accessories||[]).map(a=>[a,'accessory'])].forEach(([slot,role])=>{
+      if(slot&&slot.rd&&slot.originalRd)add(slot.originalRd,slot.rd,{...ref,role,label:slot.label||'',requestId:slot._pendingRequestId||''});
+    });
+  }
+  for(const h of (Store.get('history')||[])){
+    if(!h||h.action!=='commit_substitute'||!h.rd||!h.original)continue;
+    add(h.original,h.rd,{styleKey:h.style||'',brand:h.brand||'',by:h.actor||'',date:h.ts||'',role:h.slot||h.role||'',label:h.label||'',requestId:h.requestId||'',source:'history'});
+  }
+  for(const [orig,list] of Object.entries(_subrefs||{})){
+    (Array.isArray(list)?list:Object.values(list||{})).forEach(e=>{if(e&&e.rd)add(orig,e.rd,{styleKey:'',brand:e.brand||'',by:e.by||'',date:e.ts||'',note:e.note||'',source:'registered'});});
+  }
+  return index;
+}
+function pendingPriorSubstitutes(originalRd,brand,requestId){
+  const from=_rdKey(originalRd);if(!from)return [];
+  const index=_pendingPriorIdx||buildPendingPriorIndex();
+  const targets=index.get(from);if(!targets)return [];
+  return [...targets.values()].map(o=>{
+    const styles=[...new Set(o.records.filter(x=>x.styleKey).map(x=>String(x.styleKey).toUpperCase()))];
+    return {...o,styles,
+      sameBrand:o.records.some(x=>x.brand&&x.brand===brand),
+      otherBrands:[...new Set(o.records.map(x=>x.brand).filter(b=>b&&b!==brand))],
+      active:o.records.some(x=>x.source==='style'),
+      registered:o.records.filter(x=>x.source==='registered'),
+      thisRequest:!!requestId&&o.records.some(x=>x.requestId===requestId),
+      available:!!Store.get('fabric:'+o.rd)};
+  }).sort((a,b)=>Number(b.thisRequest)-Number(a.thisRequest)||Number(b.sameBrand)-Number(a.sameBrand)||Number(b.active)-Number(a.active)||b.styles.length-a.styles.length||a.rd.localeCompare(b.rd));
+}
+function pendingRequestOriginalRd(r){ return normalizeRD(r.fabricRd||(/^RD/i.test(r.rd||'')?r.rd:'')); }
+function pendingPriorHint(r){
+  const opts=pendingPriorSubstitutes(pendingRequestOriginalRd(r),r.brand,r.id);if(!opts.length)return '';
+  return `<div class="meta" style="color:var(--ac)">🔁 此 RD 先前代用過 ${opts.length} 種：${opts.slice(0,3).map(o=>'<b>'+escapeHtml(displayRd(o.rd))+'</b>').join('、')}${opts.length>3?' 等':''}</div>`;
+}
+function renderPendingPriorBlock(r,c){
+  const orig=normalizeRD(c.originalRd);
+  if(!/^RD#\d{3,}$/i.test(orig))return '';
+  const opts=pendingPriorSubstitutes(orig,r.brand,r.id);
+  if(!opts.length)return `<div style="font-size:.82em;color:var(--t3);margin:-6px 0 12px">🔁 ${escapeHtml(displayRd(orig))} 尚無代用紀錄，請用下方條件搜尋。</div>`;
+  const brandName=k=>(BRANDS[k]&&BRANDS[k].name)||k;
+  const roleName=x=>({main:'主布',main2:'主布2',accessory:'配布'}[x]||'');
+  const item=o=>{
+    const f=Store.get('fabric:'+o.rd);
+    const tags=[o.thisRequest?'<span style="color:var(--gn)">本需求已採用</span>':'',o.sameBrand?'本品牌用過':'',o.otherBrands.length?'<span style="color:var(--or)">跨品牌參考（'+o.otherBrands.map(b=>escapeHtml(brandName(b))).join('、')+'）</span>':'',o.styles.length?o.styles.length+' 款':'',o.registered.length?'手動登記':''].filter(Boolean).join(' · ');
+    const detail=o.records.map(x=>[x.styleKey,roleName(x.role),x.label,x.brand&&brandName(x.brand),x.by,x.date,x.note,x.source==='history'&&!o.active?'（款式已改用其他布）':''].filter(Boolean).join(' · '));
+    return `<article class="pending-sub-candidate" style="border-color:#cedfee"><div>
+      <b>${escapeHtml(displayRd(o.rd))}</b> ${f?brandChips(f.originBrand):''}
+      <div style="font-size:.8em;color:var(--t2);margin-top:3px">${tags}</div>
+      ${f?`<div style="margin:5px 0">${escapeHtml(f.sub||'布種未填')} · ${escapeHtml(f.composition||'成分未填')}</div><div style="color:var(--t2);font-size:.82em">${escapeHtml([f.type,f.weight,f.width,f.supplier].filter(Boolean).join(' · '))}</div>`:'<div style="font-size:.8em;color:var(--or);margin-top:4px">公檔目前找不到這塊布，請先補齊公檔才能沿用。</div>'}
+      ${o.styles.length?`<div style="font-size:.78em;color:var(--t2);margin-top:4px">參考款：${o.styles.slice(0,4).map(escapeHtml).join('、')}${o.styles.length>4?' 等':''}</div>`:''}
+      ${detail.length?`<details style="font-size:.76em;color:var(--t2);margin-top:4px"><summary style="cursor:pointer">查看紀錄（${detail.length}）</summary><div style="line-height:1.8;margin-top:4px">${detail.map(escapeHtml).join('<br>')}</div></details>`:''}
+    </div><button class="btn gn sm" data-prs-prior-adopt="${escapeHtml(o.rd)}" ${o.available?'':'disabled'}>沿用這塊</button></article>`;
+  };
+  return `<div style="margin:-4px 0 16px;padding:10px 12px;border:1px solid #cedfee;border-radius:9px;background:#f4f8fc">
+    <div style="font-size:.88em;font-weight:600;color:var(--ac)">🔁 ${escapeHtml(displayRd(orig))} 先前代用紀錄（${opts.length} 種）</div>
+    <div style="font-size:.78em;color:var(--t2);margin-top:3px">來源：款式現況、操作紀錄、手動登記。沿用前請核對款號、季節與寫入位置；跨品牌紀錄僅供參考。</div>
+    ${opts.length>1?`<div style="font-size:.78em;color:var(--or);margin-top:3px">先前有 ${opts.length} 種不同代用，請確認要沿用哪一塊。</div>`:''}
+    ${opts.slice(0,3).map(item).join('')}
+    ${opts.length>3?`<details style="font-size:.85em;margin-top:8px"><summary style="cursor:pointer;color:var(--ac)">其他 ${opts.length-3} 種紀錄</summary>${opts.slice(3).map(item).join('')}</details>`:''}
+  </div>`;
+}
+function attachPendingPriorHandlers(){
+  document.querySelectorAll('[data-prs-prior-adopt]').forEach(el=>el.onclick=()=>confirmPendingSubstitute(el.dataset.prsPriorAdopt));
+}
+function refreshPendingPriorBlock(){
+  const c=State.pendingSubstitute,box=document.getElementById('prs-prior');if(!c||!box)return;
+  const r=(Store.get('pendingRequests')||[]).find(x=>x.id===c.requestId);if(!r)return;
+  _pendingPriorIdx=null;box.innerHTML=renderPendingPriorBlock(r,c);attachPendingPriorHandlers();
+}
+// Pull the latest history and registered substitutes; redraw only what the owner is not typing into.
+async function refreshPendingPriorSources(requestId){
+  await Promise.allSettled([pullHistoryFromFirebase(),pullSubrefs()]);
+  if(State.currentTab!=='pending')return;
+  if(requestId){ if(State.pendingSubstitute?.requestId===requestId)refreshPendingPriorBlock(); }
+  else if(!State.pendingSubstitute) renderTabContent();
 }
 
 
